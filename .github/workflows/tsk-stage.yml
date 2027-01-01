@@ -1,0 +1,70 @@
+name: TSK resource validation and private staging
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'probe: read-only validation; draft: build all after validation (never publish)'
+        required: true
+        type: choice
+        default: probe
+        options: [probe, draft]
+permissions: {}
+concurrency:
+  group: tsk-v1-transfer
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.repository == 'baldi520-droid/tsk-offline-resources' &&
+      github.repository_id == '1520213113' &&
+      github.actor == 'baldi520-droid' && github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/main'
+    environment: tsk-transfer
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the exact public revision without credentials
+        shell: bash
+        run: |
+          set -eu
+          git init -q
+          git fetch --quiet --no-tags --depth=1 https://github.com/baldi520-droid/tsk-offline-resources.git "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Validate three packages with no writes
+        shell: bash
+        env:
+          HOST_KIND: ${{ runner.environment }}
+          RUN_MODE: probe
+          SOURCE_REPOSITORY: ${{ secrets.TSK_SOURCE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.TSK_READ_ONLY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/transfer/runner.py
+  draft:
+    needs: probe
+    if: inputs.mode == 'draft' && needs.probe.result == 'success'
+    environment: tsk-transfer
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Fetch the exact public revision without credentials
+        shell: bash
+        run: |
+          set -eu
+          git init -q
+          git fetch --quiet --no-tags --depth=1 https://github.com/baldi520-droid/tsk-offline-resources.git "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Resume batches and validate candidate in draft only
+        shell: bash
+        env:
+          HOST_KIND: ${{ runner.environment }}
+          RUN_MODE: draft
+          SOURCE_REPOSITORY: ${{ secrets.TSK_SOURCE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.TSK_READ_ONLY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/transfer/runner.py
